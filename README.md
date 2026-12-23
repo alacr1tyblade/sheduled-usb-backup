@@ -2,41 +2,38 @@
 
 A small Windows program that copies a selected folder to a selected USB drive once a week.
 
-## Requirements
+## Download and use
 
-- Windows 10 or later
-- Python 3.8 or later
-- No third-party Python packages
+Download `ScheduledUSBBackup.exe` from the latest GitHub Release and run it. Python does not need to be installed.
 
-The program uses only Python's standard library. `requirements.txt` is kept as a note for package managers; there is nothing to install with `pip`.
+On the first run, enter the folder to back up and a destination folder on the USB drive. Keep the drive connected during setup so the program can put its marker file in the drive root. The first backup starts right after setup.
 
-## First run
+The program starts a background process and configures startup for the current Windows user. It tries Task Scheduler first and falls back to the user's Startup folder if Task Scheduler access is denied. After the background-start message appears, the console can be closed.
 
-1. Open a terminal in this folder.
-2. Run:
+Later backups run once a week, counted from the last successful copy. If the drive is disconnected when a backup is due, the program waits and checks again.
 
-   ```powershell
-   python backup.py
-   ```
-
-3. Enter the source folder and a destination folder on the USB drive when asked.
-4. Keep the USB drive connected during setup so the program can put its marker file in the drive root.
-
-The first backup starts right after setup. Later backups run once a week, counted from the last successful copy.
-
-## How it works
+## Backup behavior
 
 - The program checks the marker file on available drive letters, so the USB drive can still be found if Windows changes its letter.
-- When a backup is due but the drive is disconnected, the program waits and checks again.
-- Files with matching names in the destination are overwritten. Files found only in the destination are kept; the program does not delete them or keep old versions.
+- Files with matching names in the destination are overwritten.
+- Files found only in the destination are kept. The program does not delete them or keep old versions.
 - The program checks for invalid or nested source/destination paths before copying.
-- Settings are stored in `%LOCALAPPDATA%\ScheduledUSBBackup\setup.json`. A marker file is stored in the root of the selected drive.
-- On a normal manual launch, the program configures startup for the current Windows user. It tries Task Scheduler first and falls back to the user's Startup folder if Task Scheduler access is denied.
 
-After a normal launch, the program starts a separate background process. You can close the terminal; the backup process will keep running. Its output is saved to `%LOCALAPPDATA%\ScheduledUSBBackup\backup.log`.
+Settings and logs are stored in `%LOCALAPPDATA%\ScheduledUSBBackup`.
 
-To ask the background process to stop, run `python backup.py --stop`. If autostart is configured, it will start again at the next Windows sign-in.
+To stop the background process, open PowerShell and run the downloaded executable with `--stop`, for example:
 
-## Local files
+```powershell
+.\ScheduledUSBBackup.exe --stop
+```
 
-The project-local `setup.json`, if one is created, contains machine-specific paths and a drive marker key. It is ignored by Git. Do not commit local settings or the `.venv` folder.
+## Build from source
+
+The application itself uses only the Python standard library. PyInstaller is only needed to build the Windows executable:
+
+```powershell
+python -m pip install -r requirements-build.txt
+python -m PyInstaller --clean --noconfirm --onefile --console --name ScheduledUSBBackup backup.py
+```
+
+The executable is created at `dist/ScheduledUSBBackup.exe`. Pushing a version tag such as `v0.1.0` triggers the GitHub Actions workflow to build the Windows executable and attach it to a release.

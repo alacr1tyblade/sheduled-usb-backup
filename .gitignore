@@ -3,3 +3,6 @@ __pycache__/
 *.py[cod]
 setup.json
 *.tmp
+build/
+dist/
+*.spec
