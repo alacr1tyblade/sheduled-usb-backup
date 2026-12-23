@@ -1,7 +1,8 @@
 from pathlib import Path
 from shutil import copytree, Error
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import json
+import locale
 import os
 import random
 import string
@@ -23,21 +24,47 @@ log_file = config_dir / 'backup.log'
 stop_file = config_dir / 'stop.request'
 
 
+def append_log(message):
+    try:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().isoformat(timespec='seconds')
+        with log_file.open('a', encoding='utf-8') as f:
+            f.write(f'[{timestamp}] {message}\n')
+    except (OSError, UnicodeError):
+        pass
+
+
 def checks(src_path, dst_path):
-    if not src_path.exists():
+    if not isinstance(src_path, Path) or not isinstance(dst_path, Path):
+        print('source and destination must be folder paths')
+        return False
+
+    try:
+        src_exists = src_path.exists()
+    except (OSError, ValueError) as e:
+        print(f'could not access source path: {e}')
+        return False
+
+    if not src_exists:
         print('please choose the correct source path')
+        return False
+
+    try:
+        if not src_path.is_dir():
+            print('source is not a folder')
+            return False
+        if dst_path.exists() and not dst_path.is_dir():
+            print('destination path is not a folder')
+            return False
+        src_path = src_path.resolve()
+        dst_path = dst_path.resolve()
+    except (OSError, ValueError) as e:
+        print(f'could not resolve folder paths: {e}')
         return False
 
     if not src_path.is_dir():
         print('source path is not a folder')
         return False
-
-    if dst_path.exists() and not dst_path.is_dir():
-        print('destination path is not a folder')
-        return False
-
-    src_path = src_path.resolve()
-    dst_path = dst_path.resolve()
 
     if src_path == dst_path:
         print('source and destination are the same folder')
@@ -67,10 +94,14 @@ def copy_backup(src_path, dst_path):
     try:
         copytree(src_path, dst_path, dirs_exist_ok=True)
     except (OSError, Error) as e:
-        print(f'copy failed: {e}')
+        message = f'copy failed: {e}'
+        append_log(message)
+        print(message)
         return False
 
-    print('backup completed')
+    message = 'backup completed'
+    append_log(message)
+    print(message)
     return True
 
 
@@ -93,9 +124,22 @@ def load_setup():
         raise FileNotFoundError('setup.json was not found')
 
     data = json.loads(setup_to_read.read_text(encoding='utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError('setup.json must contain a JSON object')
+
     for name in ('key', 'source_path', 'destination_path', 'date'):
         if name not in data:
             raise ValueError(f'{name} is missing from setup.json')
+
+    if not isinstance(data['key'], str) or len(data['key']) != 50 or not data['key'].isdigit():
+        raise ValueError('key in setup.json is invalid')
+    if not isinstance(data['source_path'], str) or not data['source_path']:
+        raise ValueError('source_path in setup.json is invalid')
+    if not isinstance(data['destination_path'], str) or not data['destination_path']:
+        raise ValueError('destination_path in setup.json is invalid')
+    if not isinstance(data['date'], str):
+        raise ValueError('date in setup.json is invalid')
+    date.fromisoformat(data['date'])
 
     setup_changed = setup_to_read != setup_file
     if 'destination_relative_path' not in data:
@@ -107,7 +151,11 @@ def load_setup():
     if 'backup_done' not in data:
         data['backup_done'] = False
         setup_changed = True
+    if not isinstance(data['backup_done'], bool):
+        raise ValueError('backup_done in setup.json must be true or false')
 
+    if not isinstance(data['destination_relative_path'], str):
+        raise ValueError('destination_relative_path in setup.json is invalid')
     relative_dst_path = Path(data['destination_relative_path'])
     if relative_dst_path.is_absolute() or relative_dst_path.drive or '..' in relative_dst_path.parts:
         raise ValueError('destination path must stay inside the marked drive')
@@ -124,12 +172,18 @@ def create_marker_file(dst_path):
         raise FileNotFoundError(f'drive is not available: {drive_root}')
 
     marker_file_path = drive_root / marker_file_name
+    try:
+        existing_key = marker_file_path.read_text(encoding='utf-8').strip()
+        if len(existing_key) == 50 and existing_key.isdigit():
+            return existing_key
+    except (OSError, UnicodeError):
+        pass
+
     key = ''
     for i in range(50):
         key += str(random.randint(0, 9))
 
-    with marker_file_path.open('x', encoding='utf-8') as f:
-        f.write(key)
+    marker_file_path.write_text(key, encoding='utf-8')
     return key
 
 
@@ -155,7 +209,9 @@ def setup_function(src_path, dst_path):
         }
         save_setup(data)
     except (OSError, ValueError) as e:
-        print(f'setup failed: {e}')
+        message = f'setup failed: {e}'
+        append_log(message)
+        print(message)
         return False
 
     print(f'settings saved to {setup_file}')
@@ -179,9 +235,13 @@ def find_drive_by_marker(key, drive_roots=None):
     if len(matching_drives) == 1:
         return matching_drives[0]
     if len(matching_drives) > 1:
-        print('more than one drive has this marker, not choosing one')
+        message = 'more than one drive has this marker, not choosing one'
+        append_log(message)
+        print(message)
     else:
-        print('backup drive is not connected')
+        message = 'backup drive is not connected'
+        append_log(message)
+        print(message)
     return None
 
 
@@ -194,6 +254,8 @@ def schedule(data):
 
 
 def run_schedule(data):
+    append_log('scheduled backup process running')
+    lock_file = None
     if os.name == 'nt':
         try:
             config_dir.mkdir(parents=True, exist_ok=True)
@@ -206,9 +268,10 @@ def run_schedule(data):
             import msvcrt
             msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as e:
-            if 'lock_file' in locals():
+            if lock_file is not None:
                 lock_file.close()
             print(f'could not start, another process may be running: {e}')
+            append_log(f'could not acquire process lock: {e}')
             return
 
     src_path = Path(data['source_path'])
@@ -217,8 +280,14 @@ def run_schedule(data):
 
     while True:
         if stop_file.exists():
-            stop_file.unlink()
-            print('backup process stopped')
+            try:
+                stop_file.unlink()
+                message = 'backup process stopped'
+                append_log(message)
+                print(message)
+            except OSError as e:
+                append_log(f'could not remove stop request: {e}')
+                print(f'could not remove stop request: {e}')
             return
 
         try:
@@ -227,7 +296,9 @@ def run_schedule(data):
                     return
                 continue
         except (KeyError, ValueError) as e:
-            print(f'schedule settings are broken: {e}')
+            message = f'schedule settings are broken: {e}'
+            append_log(message)
+            print(message)
             return
 
         drive_root = find_drive_by_marker(data['key'])
@@ -248,7 +319,9 @@ def run_schedule(data):
         try:
             save_setup(updated_data)
         except OSError as e:
-            print(f'backup completed, but date was not saved: {e}')
+            message = f'backup completed, but date was not saved: {e}'
+            append_log(message)
+            print(message)
             if not wait_for_stop(60):
                 return
             continue
@@ -263,8 +336,14 @@ def wait_for_stop(seconds):
     waited = 0
     while waited < seconds:
         if stop_file.exists():
-            stop_file.unlink()
-            print('backup process stopped')
+            try:
+                stop_file.unlink()
+                message = 'backup process stopped'
+                append_log(message)
+                print(message)
+            except OSError as e:
+                append_log(f'could not remove stop request: {e}')
+                print(f'could not remove stop request: {e}')
             return False
         sleep_time = min(5, seconds - waited)
         time.sleep(sleep_time)
@@ -305,8 +384,10 @@ def start_background():
                 stderr=subprocess.STDOUT,
                 creationflags=subprocess.DETACHED_PROCESS
             )
-    except OSError as e:
-        print(f'could not start in background: {e}')
+    except (OSError, subprocess.SubprocessError) as e:
+        message = f'could not start in background: {e}'
+        append_log(message)
+        print(message)
         return False
 
     print(f'backup is running in the background; log file: {log_file}')
@@ -323,6 +404,27 @@ def install_autostart():
     else:
         task_command = f'"{sys.executable}" "{Path(__file__).resolve()}" --run'
 
+    def decode_output(output):
+        if not output:
+            return ''
+        if isinstance(output, str):
+            return output
+
+        encodings = [
+            'utf-8-sig',
+            locale.getpreferredencoding(False),
+            'cp866',
+            'cp1251',
+        ]
+        for encoding in encodings:
+            if not encoding:
+                continue
+            try:
+                return output.decode(encoding)
+            except (LookupError, UnicodeDecodeError):
+                pass
+        return output.decode('utf-8', errors='replace')
+
     try:
         result = subprocess.run(
             [
@@ -330,18 +432,30 @@ def install_autostart():
                 '/TN', 'ScheduledUSBBackup', '/TR', task_command, '/F'
             ],
             capture_output=True,
-            text=True,
-            check=False
+            check=False,
+            timeout=30
         )
         if result.returncode == 0:
             print('windows autostart is ready')
             return True
-        error_message = result.stderr.strip() or result.stdout.strip()
-    except OSError as e:
+        error_message = (
+            decode_output(result.stderr).strip()
+            or decode_output(result.stdout).strip()
+        )
+    except (OSError, subprocess.SubprocessError) as e:
         error_message = str(e)
 
+    appdata = os.environ.get('APPDATA')
+    if not appdata:
+        localappdata = os.environ.get('LOCALAPPDATA')
+        if localappdata:
+            appdata = str(Path(localappdata).parent / 'Roaming')
+    if not appdata:
+        print(f'could not set autostart: {error_message}; APPDATA is missing')
+        return False
+
     startup_folder = (
-        Path(os.environ['APPDATA']) /
+        Path(appdata) /
         'Microsoft/Windows/Start Menu/Programs/Startup'
     )
     startup_file = startup_folder / 'ScheduledUSBBackup.cmd'
@@ -349,7 +463,7 @@ def install_autostart():
         startup_folder.mkdir(parents=True, exist_ok=True)
         startup_file.write_text(
             f'@echo off\r\nstart "" /min {task_command}\r\n',
-            encoding='utf-8'
+            encoding='mbcs'
         )
     except OSError as e:
         print(f'could not set autostart: {error_message}; {e}')
@@ -360,13 +474,21 @@ def install_autostart():
 
 
 def main():
+    append_log('application started')
     run_from_autostart = '--run' in sys.argv
     run_in_background = '--background' in sys.argv
 
     if '--stop' in sys.argv:
-        config_dir.mkdir(parents=True, exist_ok=True)
-        stop_file.touch()
-        print('stop requested; the backup process will close shortly')
+        try:
+            config_dir.mkdir(parents=True, exist_ok=True)
+            stop_file.touch()
+            message = 'stop requested; the backup process will close shortly'
+            append_log(message)
+            print(message)
+        except OSError as e:
+            message = f'could not request stop: {e}'
+            append_log(message)
+            print(message)
         return
 
     try:
@@ -375,14 +497,25 @@ def main():
                 print('settings are missing, run the program manually first')
                 return
 
-            src_path = Path(input('folder to back up: ').strip().strip('"'))
-            dst_path = Path(input('folder on the usb drive for backups: ').strip().strip('"'))
+            try:
+                src_input = input('folder to back up: ').strip().strip('"')
+                dst_input = input('folder on the usb drive for backups: ').strip().strip('"')
+            except EOFError:
+                print('setup cancelled')
+                return
+            if not src_input or not dst_input:
+                print('both paths are required')
+                return
+            src_path = Path(src_input)
+            dst_path = Path(dst_input)
             if not setup_function(src_path, dst_path):
                 return
 
         data = load_setup()
     except (OSError, ValueError, KeyError) as e:
-        print(f'could not load settings: {e}')
+        message = f'could not load settings: {e}'
+        append_log(message)
+        print(message)
         return
 
     if run_in_background:
@@ -400,4 +533,10 @@ if __name__ == '__main__':
     try:
         main()
     except KeyboardInterrupt:
-        print('\nbackup process stopped')
+        message = 'backup process stopped'
+        append_log(message)
+        print(f'\n{message}')
+    except Exception as e:
+        message = f'unexpected backup error: {type(e).__name__}: {e}'
+        append_log(message)
+        print(message)
