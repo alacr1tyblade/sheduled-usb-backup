@@ -36,4 +36,4 @@ python -m pip install -r requirements-build.txt
 python -m PyInstaller --clean --noconfirm --onefile --console --name ScheduledUSBBackup backup.py
 ```
 
-The executable is created at `dist/ScheduledUSBBackup.exe`. Pushing a version tag such as `v0.1.0` triggers the GitHub Actions workflow to build the Windows executable and attach it to a release.
+The executable is created at `dist/ScheduledUSBBackup.exe`. Pushing a version tag such as `v0.1.0` triggers the GitHub Actions workflow to build the Windows executable and attach it to a release. You can also run **Build and release** manually from the Actions tab and enter an existing version tag.
